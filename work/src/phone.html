@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer">
+<title>Pocket Pointer</title>
+<style>
+:root{font:17px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#19352f;background:#f5f8f6;color-scheme:light}*{box-sizing:border-box}
+body{margin:0}main{max-width:490px;margin:auto;padding:24px 18px max(20px,env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;gap:14px}h1{font-size:1.35rem;letter-spacing:-.04em;margin:0}.status{font-size:.85rem;color:#42685a;line-height:1.3}
+.pad{margin:14px 0;height:clamp(195px,45vh,450px);display:grid;align-content:center;justify-items:center;gap:9px;border-radius:22px;background:#dbeae1;border:1px solid #b5cec1;touch-action:none;user-select:none;-webkit-user-select:none}
+.pad strong{font-size:1.55rem;letter-spacing:-.04em}.pad small{text-align:center;color:#416352;line-height:1.5}
+.row{display:flex;gap:9px;margin:10px 0}.row>*{flex:1}
+button,.button{font:inherit;font-weight:600;border:1px solid #ccd8d0;color:#1f493b;background:white;min-height:48px;display:grid;place-content:center;border-radius:12px;text-decoration:none;touch-action:manipulation;cursor:pointer}
+.primary{background:#195845;color:white;border-color:#195845}textarea{width:100%;padding:12px;font:inherit;min-height:84px;border:1px solid #b6cabd;border-radius:12px}p{line-height:1.45}
+[hidden]{display:none!important}#motionHelp{font-size:.9rem}
+html,body{width:100%;height:100%;overflow:hidden;overscroll-behavior:none}
+main{position:fixed;inset:0;max-width:none;margin:0;padding:0;background:#dbeae1}
+.pad{position:absolute;inset:0;height:100%;width:100%;margin:0;border:0;border-radius:0;-webkit-touch-callout:none}
+header,.controls,#typing,#motionHelp{position:absolute;z-index:1}
+header{top:max(12px,env(safe-area-inset-top));left:max(16px,env(safe-area-inset-left));right:max(16px,env(safe-area-inset-right));pointer-events:none}
+.controls{bottom:max(10px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);margin:0;white-space:nowrap}
+.controls button{padding:0 15px}
+#typing,#motionHelp{left:50%;transform:translateX(-50%);bottom:calc(max(10px,env(safe-area-inset-bottom)) + 56px);width:min(460px,calc(100% - 32px));max-height:calc(100% - 72px);overflow:auto;padding:12px;border:1px solid #b5cec1;background:#f5f8f6;border-radius:14px}
+#typing textarea{min-height:44px;height:64px}#motionHelp p{margin:3px 0 8px}
+#motionHelp.aim-on{left:auto;right:max(12px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom));transform:none;width:auto;border:0;background:none;padding:0}
+#motionHelp.aim-on #aimNotice{display:none}#aimTools{margin:0}#aimTools button{padding:0 12px}
+@media(orientation:portrait){.landscape-tip{display:block}.controls{left:max(12px,env(safe-area-inset-left));transform:none}}
+@media(orientation:landscape){.landscape-tip{display:none}}
+@media(max-height:340px){#typing textarea{height:44px}#typing .row{margin:3px 0}#typing button{min-height:32px}}
+</style>
+</head>
+<body><main><header><h1>Pocket Pointer</h1><span id="status" class="status" role="status">Connecting…</span></header>
+<button type="button" id="pad" class="pad" style="width:100%" aria-label="Touchpad"><strong>Touchpad</strong><small>Slide to move · tap to click<br>Two fingers to scroll<span class="landscape-tip">Turn your phone sideways for landscape</span></small></button>
+<div class="row controls"><button id="type" hidden class="primary" aria-expanded="false">Keyboard</button><button type="button" id="aim" aria-expanded="false" aria-controls="motionHelp">Motion aiming</button></div>
+<section id="typing" hidden><textarea id="draft" maxlength="2048" aria-label="Type directly on your PC" placeholder="Type here to write on your PC" autocomplete="off"></textarea>
+<div class="row"><button id="erase">⌫ Delete</button><button id="return">Enter</button></div><button data-key="pcKeyboard">Show PC keyboard</button></section>
+<section id="motionHelp" hidden>
+<div id="setup" hidden>
+<p>Safari uses HTTPS for motion. Trust this PC once on your iPhone.</p>
+<a class="button" id="profile">Download this PC’s certificate</a>
+<ol><li>In Settings, open <b>Profile Downloaded</b> and install it. Compare the certificate’s SHA-256 fingerprint with <b>Motion certificate</b> on your PC.</li>
+<li>In <b>Settings → General → About → Certificate Trust Settings</b>, enable the matching <b>Pocket Pointer</b> certificate.</li></ol>
+<a class="button primary" id="secure">Open HTTPS remote</a></div>
+<p id="aimNotice" role="status"></p>
+<div id="aimTools" class="row" hidden><button id="center">Recenter</button></div>
+</section>
+</main><script>
+'use strict';
+const statusLine=document.getElementById('status'), draft=document.getElementById('draft');
+const token=location.hash.slice(1);
+const typing=document.getElementById('typing'),motion=document.getElementById('motionHelp');
+let editorVersion=0;
+const keyboardButton=document.getElementById('type');
+keyboardButton.onclick=()=>{
+ if(!aiming)return;
+ ++editorVersion;provisional=null;
+ if(!typing.hidden){closeKeyboard();return;}
+ resetDraft();focusDraft();activateDraft();draft.scrollIntoView({block:'nearest'});
+};
+
+let next=0, ready=false, active=false;
+const queue=[];
+function status(text){statusLine.textContent=text;}
+async function request(body){
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),4000);
+  try {
+    const r=await fetch('/input',{method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json','X-Pocket-Key':token},body:JSON.stringify(body),signal:ctrl.signal});
+    if(!r.ok) throw new Error(r.status===403?'Pair again using the QR code on the PC.':'Receiver unavailable. Check the PC window.');
+    return await r.json();
+  } finally{clearTimeout(timer);}
+}
+async function connect(){
+ if(!/^[0-9a-f]{48}$/.test(token)){status('Scan the code on your PC.');return;}
+ try{const r=await request({action:'hello'});next=r.next;ready=true;status('Connected');}
+ catch(e){status(e.message);}
+}
+async function drain(){
+ if(active)return;active=true;
+ try {
+  while(queue.length){
+   const job=queue.shift();const id=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
+   const body=Object.assign({},job.body,{seq:next,id});
+   // A retry carries the same sequence number; the PC applies it only once.
+   let result;
+   try{result=await request(body);}catch(e){result=await request(body);}
+   next=result.next;
+   if(!result.ok){if(job.failed)job.failed();status(result.message);continue;}
+   if(job.done)job.done(result);else if(job.body.action!=='move'&&job.body.action!=='aim')status('Connected');
+  }
+ }catch(e){ready=false;cancelProvisional();closeKeyboard();queue.length=0;stopAiming();status('Connection interrupted. Reload this page to reconnect.');}
+ finally{active=false;}
+}
+function send(body,done,failed){
+ if(!ready){status('Reload to reconnect, or scan the QR code on the PC.');return;}
+ if(body.action==='aim')scheduleFieldProbe();
+ if(body.action==='wheel'){
+   const last=queue[queue.length-1];
+   if(last&&last.body.action==='wheel'&&Math.abs(last.body.dy+body.dy)<=100){last.body.dy+=body.dy;return;}
+ }
+ if(body.action==='aim'){
+   const last=queue[queue.length-1];if(last&&last.body.action==='aim'){last.body=body;return;}
+ }
+ if(body.action==='move'){
+   const last=queue[queue.length-1];if(last&&last.body.action==='move'){last.body.dx+=body.dx;last.body.dy+=body.dy;return;}
+ }
+ queue.push({body,done,failed});drain();
+}
+const segmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
+const chars=s=>segmenter?Array.from(segmenter.segment(s),g=>g.segment):Array.from(s);
+let editor=null,shadow='',composing=false;
+function resetDraft(){editor=null;shadow='';draft.value='';composing=false;}
+function stopEdits(id){
+ for(let i=queue.length-1;i>=0;i--)if(queue[i].body.editor===id)queue.splice(i,1);
+ if(editor===id)closeKeyboard();
+}
+function editCommand(body){
+ if(!editor||!ready)return;
+ const id=editor;send({...body,editor:id},null,()=>stopEdits(id));
+}
+function activateDraft(){
+ if(!ready)return;
+ editor=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
+ const id=editor;send({action:'beginTyping',editor:id},null,()=>stopEdits(id));
+ flushDraft();
+}
+function flushDraft(){
+ if(!editor||!ready||composing||shadow===draft.value)return;
+ const old=chars(shadow),now=chars(draft.value);
+ let start=0,tail=0;
+ while(start<old.length&&start<now.length&&old[start]===now[start])start++;
+ while(tail<old.length-start&&tail<now.length-start&&old[old.length-1-tail]===now[now.length-1-tail])tail++;
+ editCommand({action:'liveEdit',back:tail,remove:old.length-start-tail,text:now.slice(start,now.length-tail).join('')});
+ shadow=draft.value;
+ // Keep room for continued typing while retaining recent text for iOS autocorrection.
+ if(shadow.length>1600&&draft.selectionStart===shadow.length){shadow=now.slice(-256).join('');draft.value=shadow;}
+}
+draft.addEventListener('compositionstart',()=>{composing=true;});
+draft.addEventListener('compositionend',()=>{composing=false;flushDraft();});
+draft.addEventListener('input',e=>{if(!e.isComposing)flushDraft();});
+function editingKey(key){
+ if(!editor||!ready||composing)return false;
+ const a=draft.selectionStart,b=draft.selectionEnd;
+ if(key==='enter'){
+   if(a!==b||b!==draft.value.length){
+     draft.setRangeText('\n',a,b,'end');flushDraft();
+   }else{flushDraft();editCommand({action:'liveKey',key});draft.value='';shadow='';}
+   return true;
+ }
+ if(a!==b)return false;
+ if(key==='backspace'&&a===0){
+   if(!draft.value)editCommand({action:'liveKey',key});
+   else editCommand({action:'liveEdit',back:chars(draft.value).length,remove:1,text:''});
+   return true;
+ }
+ if(key==='delete'&&b===draft.value.length){editCommand({action:'liveKey',key});return true;}
+ return false;
+}
+draft.addEventListener('beforeinput',e=>{
+ if(!e.cancelable||e.isComposing)return;
+ const key={insertLineBreak:'enter',insertParagraph:'enter',deleteContentBackward:'backspace',deleteContentForward:'delete'}[e.inputType];
+ if(key&&editingKey(key))e.preventDefault();
+});
+draft.addEventListener('keydown',e=>{
+ if(e.isComposing||e.keyCode===229)return;
+ const key={Enter:'enter',Backspace:'backspace',Delete:'delete'}[e.key];
+ if(key&&editingKey(key))e.preventDefault();
+});
+document.getElementById('return').onclick=()=>{editingKey('enter');draft.focus();};
+document.getElementById('erase').onclick=()=>{
+ if(!editor)return;
+ if(!editingKey('backspace')){
+   let a=draft.selectionStart;const b=draft.selectionEnd;
+   if(a===b)a-=chars(draft.value.slice(0,a)).pop()?.length||0;
+   draft.setRangeText('',a,b,'end');flushDraft();
+ }
+ draft.focus();
+};
+document.querySelectorAll('[data-key]').forEach(btn=>btn.onclick=()=>send({action:btn.dataset.key}));
+const pad=document.getElementById('pad'),fingers=new Map();
+// Safari's software keyboard can open during the tap. Inspect the pointed-at control
+// while the pointer settles and again on touch-down so focus happens inside that gesture.
+let hint=null,probeTimer=0,tapProbe=null,clickIntent=null,provisional=null;
+function scheduleFieldProbe(){
+ hint=null;clearTimeout(probeTimer);
+ probeTimer=setTimeout(()=>{if(ready&&aiming&&!document.hidden&&!fingers.size)probeTarget();},110);
+}
+function probeTarget(){
+ if(hint && performance.now()-hint.at<250)return hint;
+ const sample={at:performance.now(),editable:hint && performance.now()-hint.at<1500 ? hint.editable : null};hint=sample;
+ send({action:'probeField'},r=>{sample.editable=r.editable;});
+ return sample;
+}
+function focusDraft(){
+ typing.hidden=false;keyboardButton.setAttribute('aria-expanded','true');
+ draft.focus({preventScroll:true});
+}
+function closeKeyboard(){
+ resetDraft();draft.blur();typing.hidden=true;keyboardButton.setAttribute('aria-expanded','false');
+}
+function cancelProvisional(){
+ const pending=provisional;provisional=null;
+ if(!pending || pending.version!==editorVersion)return;
+ closeKeyboard();
+}
+pad.onclick=e=>{
+ const sample=clickIntent || (e.detail===0 ? hint || {} : null);
+ clickIntent=null;
+ if(!ready || !sample)return;
+ if(!aiming){send({action:'click'});return;}
+ cancelProvisional();
+ resetDraft();
+ const version=++editorVersion;
+ if(sample.editable!==false){
+   if(typing.hidden)provisional={version,value:draft.value};
+   focusDraft();
+ }
+ send({action:'click'},r=>{
+   if(version!==editorVersion)return;
+   if(r.editable===true || (r.editable==null && sample.editable===true)){
+     provisional=null;focusDraft();activateDraft();draft.scrollIntoView({block:'nearest'});
+   }else{
+     cancelProvisional();
+     if(!typing.hidden)closeKeyboard();
+   }
+ },()=>{if(version===editorVersion)cancelProvisional();});
+};
+let moved=false,multi=false,scrollY=0,touchStart=0,scrollSpeed=0,lastScroll=0,glide=0;
+function middleY(){return Array.from(fingers.values()).reduce((sum,p)=>sum+p.y,0)/fingers.size;}
+function wheel(pixels){
+ scrollY+=pixels;
+ const steps=Math.trunc(scrollY/22);
+ if(steps){scrollY-=steps*22;send({action:'wheel',dy:steps});}
+}
+function stopGlide(){cancelAnimationFrame(glide);glide=0;scrollSpeed=0;}
+function coast(){
+ let previous=performance.now();
+ function frame(now){
+   const dt=Math.min(now-previous,45);previous=now;
+   scrollSpeed*=Math.exp(-dt/135);
+   if(Math.abs(scrollSpeed)<0.05||!ready||document.hidden){stopGlide();return;}
+   wheel(scrollSpeed*dt);glide=requestAnimationFrame(frame);
+ }
+ glide=requestAnimationFrame(frame);
+}
+document.addEventListener('pointerdown',stopGlide,true);
+pad.oncontextmenu=e=>e.preventDefault();
+pad.onpointerdown=e=>{
+ if(!fingers.size){moved=false;multi=false;scrollY=0;touchStart=performance.now();lastScroll=touchStart;clickIntent=null;tapProbe=aiming&&ready?probeTarget():{};}
+ fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY});pad.setPointerCapture(e.pointerId);
+ if(fingers.size>=2)multi=true;
+};
+pad.onpointermove=e=>{
+ const finger=fingers.get(e.pointerId);if(!finger)return;
+ const prior=middleY(),dx=e.clientX-finger.x,dy=e.clientY-finger.y;
+ if(!multi&&!moved&&Math.hypot(e.clientX-finger.startX,e.clientY-finger.startY)<5)return;
+ finger.x=e.clientX;finger.y=e.clientY;moved=true;
+ if(multi){
+   if(fingers.size===2)wheel(middleY()-prior);
+ }else if(aiming){
+   const now=performance.now(),dt=Math.max(8,now-lastScroll);
+   scrollSpeed=0.3*scrollSpeed+0.7*Math.max(-2.5,Math.min(2.5,dy/dt));lastScroll=now;
+   wheel(dy);
+ }else if(dx||dy)send({action:'move',dx:Math.round(dx*2),dy:Math.round(dy*2)});
+};
+pad.onpointerup=e=>{
+ if(!fingers.delete(e.pointerId)||fingers.size||multi)return;
+ const now=performance.now();
+ if(!moved){
+   if(now-touchStart>600)send({action:'right'});
+   else clickIntent=tapProbe;
+ }else if(aiming && now-lastScroll<90 && Math.abs(scrollSpeed)>0.35)coast();
+};
+pad.onpointercancel=e=>{fingers.delete(e.pointerId);moved=true;multi=true;clickIntent=null;stopGlide();};
+const aimButton=document.getElementById('aim'),notice=document.getElementById('aimNotice'),tools=document.getElementById('aimTools');
+const setup=document.getElementById('setup'),secureUrl='https://'+location.host+'/#'+token;
+document.getElementById('profile').href='/setup/'+token+'.mobileconfig';
+document.getElementById('secure').href=secureUrl;
+let aiming=false,attempt=0,baseline=null,lastSent=0,filtered=null,sensorTimer=0;
+const degrees=Math.PI/180;
+function stopAiming(){
+ ++editorVersion;provisional=null;clearTimeout(probeTimer);hint=null;
+ closeKeyboard();keyboardButton.hidden=true;
+ stopGlide();motion.classList.remove('aim-on');++attempt;aiming=false;baseline=null;filtered=null;clearTimeout(sensorTimer);
+ window.removeEventListener('deviceorientation',orientation);
+ for(let i=queue.length-1;i>=0;i--)if(queue[i].body.action==='aim')queue.splice(i,1);
+ tools.hidden=true;aimButton.textContent='Motion aiming';aimButton.setAttribute('aria-expanded','false');
+ pad.querySelector('strong').textContent='Touchpad';
+ pad.querySelector('small').innerHTML='Slide to move · tap to click<br>Two fingers to scroll<span class="landscape-tip">Turn your phone sideways for landscape</span>';
+}
+function orientation(e){
+ if(!aiming||!Number.isFinite(e.alpha)||!Number.isFinite(e.beta))return;
+ clearTimeout(sensorTimer);
+ if(fingers.size||!typing.hidden)return;
+ // For the phone's top edge (+Y), Z-X-Y rotation gives (-sin(a)cos(b), cos(a)cos(b), sin(b)).
+ const b=e.beta*degrees, flat=Math.cos(b);
+ if(Math.abs(flat)<0.16){notice.textContent='Lower the top edge toward the screen.';return;}
+ const yaw=-e.alpha+(flat<0?180:0),pitch=Math.asin(Math.sin(b))/degrees;
+ const now=performance.now();
+ if(!baseline){baseline={yaw,pitch};filtered={x:0,y:0};lastSent=-100;}
+ if(now-lastSent<30)return;
+ const x=((yaw-baseline.yaw+540)%360+360)%360-180,y=pitch-baseline.pitch;
+ const blend=1-Math.exp(-(now-lastSent)/28);
+ filtered.x+=(x-filtered.x)*blend;filtered.y+=(y-filtered.y)*blend;lastSent=now;
+ send({action:'aim',horizontal:filtered.x,vertical:filtered.y});
+ notice.textContent='Aim the top edge. Tap the pad to click.';
+}
+async function startAiming(){
+ ++editorVersion;provisional=null;resetDraft();
+ if(aiming){stopAiming();motion.hidden=true;return;}
+ typing.hidden=true;motion.hidden=false;aimButton.setAttribute('aria-expanded','true');setup.hidden=true;notice.textContent='';
+ if(location.protocol!=='https:'){
+   setup.hidden=false;
+   // Already-trusted phones can go directly to the secure controller.
+   if(await trusted())location.replace(secureUrl);
+   return;
+ }
+ if(!ready){notice.textContent='Wait for Connected, then tap Motion aiming.';return;}
+ const sensor=window.DeviceOrientationEvent;
+ if(!window.isSecureContext || !sensor){notice.textContent='Safari needs a trusted HTTPS connection. Check the Pocket Pointer certificate in Settings.';return;}
+ const run=++attempt;
+ try{
+   // Safari requires this call directly from the user's tap.
+   if(typeof sensor.requestPermission==='function'&&(await sensor.requestPermission())!=='granted'){
+     notice.textContent='Motion access was denied. Allow Motion & Orientation for this site in Safari, then try again.';return;
+   }
+ }catch(e){notice.textContent='Safari could not grant motion access. Check the certificate and site permissions.';return;}
+ if(run!==attempt||document.hidden)return;
+ aiming=true;keyboardButton.hidden=false;scheduleFieldProbe();motion.classList.add('aim-on');baseline=null;filtered=null;tools.hidden=false;aimButton.textContent='Stop aiming';
+ pad.querySelector('strong').textContent='Click';pad.querySelector('small').innerHTML='Hold and swipe to scroll · flick to keep scrolling<br>Tap to click · hold still for right-click';
+ notice.textContent='Point the top edge at the middle of the display.';
+ window.addEventListener('deviceorientation',orientation);
+ sensorTimer=setTimeout(()=>{if(aiming&&!baseline){stopAiming();notice.textContent='No motion readings yet. Keep Safari open, point the top edge forward and tap Motion aiming again.';}},6000);
+}
+document.getElementById('center').onclick=()=>{baseline=null;};
+aimButton.onclick=startAiming;
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&location.protocol==='https:'){stopAiming();motion.hidden=true;}});
+async function trusted(){
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),1800);
+ try{return (await fetch('https://'+location.host+'/ready',{mode:'cors',credentials:'omit',cache:'no-store',signal:ctrl.signal})).ok;}
+ catch(e){return false;}finally{clearTimeout(timer);}
+}
+async function boot(){
+ if(location.protocol==='http:'&&await trusted()&&!draft.value&&!active){location.replace(secureUrl);return;}
+ await connect();
+}
+boot();
+</script></body></html>

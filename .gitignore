@@ -1,0 +1,10 @@
+/outputs/
+/build/
+/work/*
+!/work/src/
+/work/src/*
+!/work/src/*.cs
+!/work/src/phone.html
+!/work/src/app.manifest
+!/work/src/QRCoder.dll
+!/work/src/QR-license.txt
